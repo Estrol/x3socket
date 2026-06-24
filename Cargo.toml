@@ -1,0 +1,15 @@
+[package]
+name = "x3socket"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+md-5 = "0.10"
+des = "0.8"
+cbc = "0.1"
+getrandom = "0.4.3"
+byteorder-lite = "0.1.0"
+bitflags = "2.13.0"

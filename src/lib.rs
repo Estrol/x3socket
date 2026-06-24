@@ -6,16 +6,16 @@ pub mod cbc_decrypt;
 pub mod stateful;
 
 #[repr(C)]
-pub struct EstSocket {
+pub struct Socket {
     client: TcpStream,
     last_error: Option<std::io::Error>,
     send_stateful: stateful::StatefulXor,
     recv_stateful: stateful::StatefulXor,
-    flags: EstSocketFlags,
+    flags: SocketFlags,
 }
 
 bitflags::bitflags! {
-    pub struct EstSocketFlags: u32 {
+    pub struct SocketFlags: u32 {
         const NONE = 0;
         const ENABLE_BLOCKING = 0b00000001;
         const ENABLE_SEND_ENCRYPTION = 0b00000010;
@@ -24,8 +24,8 @@ bitflags::bitflags! {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn ErSocketConnect(address: *const u8, port: i32, flags: u32) -> *mut EstSocket {
-    let est_socket_flags = EstSocketFlags::from_bits_truncate(flags);
+pub extern "C" fn Connect(address: *const u8, port: i32, flags: u32) -> *mut Socket {
+    let est_socket_flags = SocketFlags::from_bits_truncate(flags);
 
     let address_str = unsafe { std::ffi::CStr::from_ptr(address as *const i8) }
         .to_str()
@@ -33,27 +33,27 @@ pub extern "C" fn ErSocketConnect(address: *const u8, port: i32, flags: u32) -> 
 
     let socket = TcpStream::connect(format!("{}:{}", address_str, port)).unwrap();
 
-    if !est_socket_flags.contains(EstSocketFlags::ENABLE_BLOCKING) {
+    if !est_socket_flags.contains(SocketFlags::ENABLE_BLOCKING) {
         socket.set_nonblocking(true).unwrap();
     }
 
     let send_stateful = stateful::StatefulXor::new();
     let recv_stateful = stateful::StatefulXor::new();
 
-    let est_socket = Arc::new(EstSocket { client: socket, last_error: None, send_stateful, recv_stateful, flags: est_socket_flags });
+    let est_socket = Arc::new(Socket { client: socket, last_error: None, send_stateful, recv_stateful, flags: est_socket_flags });
     
-    Arc::into_raw(est_socket) as *mut EstSocket
+    Arc::into_raw(est_socket) as *mut Socket
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn EstDestroySocket(socket: *mut EstSocket) {
+pub extern "C" fn Close(socket: *mut Socket) {
     unsafe {
         Arc::decrement_strong_count(socket);
     }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn EstSocketIncrementRefCount(socket: *mut EstSocket) {
+pub extern "C" fn IncrementRefCount(socket: *mut Socket) {
     unsafe {
         Arc::increment_strong_count(socket);
     }
@@ -147,7 +147,7 @@ pub fn decrypt_data(stateful: &mut stateful::StatefulXor, data: &[u8]) -> Result
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn EstSocketSend(socket: *mut EstSocket, data: *const u8, length: i64) -> i64 {
+pub extern "C" fn Send(socket: *mut Socket, data: *const u8, length: i64) -> i64 {
     unsafe {
         let Some(est_socket) = socket.as_mut() else {
             return ERR_INVALID_SOCKET;
@@ -155,7 +155,7 @@ pub extern "C" fn EstSocketSend(socket: *mut EstSocket, data: *const u8, length:
 
         let data_slice = std::slice::from_raw_parts(data, length as usize).to_vec();
         
-        if !est_socket.flags.contains(EstSocketFlags::ENABLE_SEND_ENCRYPTION) {
+        if !est_socket.flags.contains(SocketFlags::ENABLE_SEND_ENCRYPTION) {
             match est_socket.client.write(&data_slice) {
                 Ok(_) => length,
                 Err(err) => {
@@ -185,7 +185,7 @@ pub extern "C" fn EstSocketSend(socket: *mut EstSocket, data: *const u8, length:
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn EstSocketSetSendTimeout(socket: *mut EstSocket, timeout_ms: i32) -> i32 {
+pub extern "C" fn SetSendTimeout(socket: *mut Socket, timeout_ms: i32) -> i32 {
     unsafe {
         let Some(est_socket) = socket.as_mut() else {
             return ERR_INVALID_SOCKET as i32;
@@ -202,7 +202,7 @@ pub extern "C" fn EstSocketSetSendTimeout(socket: *mut EstSocket, timeout_ms: i3
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn EstSocketSetReceiveTimeout(socket: *mut EstSocket, timeout_ms: i32) -> i32 {
+pub extern "C" fn SetRecvTimeout(socket: *mut Socket, timeout_ms: i32) -> i32 {
     unsafe {
         let Some(est_socket) = socket.as_mut() else {
             return ERR_INVALID_SOCKET as i32;
@@ -219,14 +219,14 @@ pub extern "C" fn EstSocketSetReceiveTimeout(socket: *mut EstSocket, timeout_ms:
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn EstSocketReceive(socket: *mut EstSocket, buffer: *mut u8, length: i64) -> i64 {
+pub extern "C" fn Recv(socket: *mut Socket, buffer: *mut u8, length: i64) -> i64 {
     unsafe {
         let Some(est_socket) = socket.as_mut() else {
             return ERR_INVALID_SOCKET;
         };
 
         let buffer_slice = std::slice::from_raw_parts_mut(buffer, length as usize);
-        if !est_socket.flags.contains(EstSocketFlags::ENABLE_RECEIVE_DECRYPTION) {
+        if !est_socket.flags.contains(SocketFlags::ENABLE_RECEIVE_DECRYPTION) {
             match est_socket.client.read(buffer_slice) {
                 Ok(bytes_received) => bytes_received as i64,
                 Err(err) => {
@@ -260,7 +260,7 @@ pub extern "C" fn EstSocketReceive(socket: *mut EstSocket, buffer: *mut u8, leng
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn EstSocketGetLastError(socket: *mut EstSocket) -> *const u8 {
+pub extern "C" fn GetLastError(socket: *mut Socket) -> *const u8 {
     unsafe {
         let Some(est_socket) = socket.as_mut() else {
             return std::ptr::null();
@@ -292,18 +292,18 @@ mod tests {
     #[test]
     fn test_hello_world() {
         unsafe {
-            let socket = ErSocketConnect(b"127.0.0.1\0".as_ptr(), 16010);
+            let socket = Connect(b"127.0.0.1\0".as_ptr(), 16010);
             if socket.is_null() {
                 panic!("Failed to create socket");
             }
 
             let data = b"\x00\x04\xF1\x03";
             
-            EstSocketSetSendTimeout(socket, 5000);
-            EstSocketSetReceiveTimeout(socket, 5000);
+            SetSendTimeout(socket, 5000);
+            SetRecvTimeout(socket, 5000);
 
-            if EstSocketSend(socket, data.as_ptr(), data.len() as i64) < 0 {
-                let error_ptr = EstSocketGetLastError(socket);
+            if Send(socket, data.as_ptr(), data.len() as i64) < 0 {
+                let error_ptr = GetLastError(socket);
                 if !error_ptr.is_null() {
                     let error_cstr = std::ffi::CStr::from_ptr(error_ptr as *const i8);
                     panic!("Send error: {}", error_cstr.to_str().unwrap());
@@ -313,9 +313,9 @@ mod tests {
             }
 
             let mut buffer = vec![0u8; 1024];
-            let bytes_received = EstSocketReceive(socket, buffer.as_mut_ptr(), buffer.len() as i64);
+            let bytes_received = Recv(socket, buffer.as_mut_ptr(), buffer.len() as i64);
             if bytes_received < 0 {
-                let error_ptr = EstSocketGetLastError(socket);
+                let error_ptr = GetLastError(socket);
                 if !error_ptr.is_null() {
                     let error_cstr = std::ffi::CStr::from_ptr(error_ptr as *const i8);
                     panic!("Receive error: {}", error_cstr.to_str().unwrap());
@@ -327,7 +327,7 @@ mod tests {
             assert!(bytes_received > 0, "No data received");
             assert!(buffer[0] == 0x00, "Unexpected response: {:?}", &buffer[..bytes_received as usize]);
 
-            EstDestroySocket(socket);
+            Close(socket);
         }
     }
 }
